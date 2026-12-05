@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Split-Flap Board</title>
+<style>
+/* Layout idea: one 16:9 stage, letterboxed, holding a 22 x 6 grid of flap tiles. Every size is a multiple of --u (1% of stage width). Single dark theme by choice. */
+:root{
+  color-scheme:dark;
+  --housing:#0a0a0b; --flap-hi:#242427; --flap-lo:#1b1b1e; --ink:#f3f1ea;
+  --panel:#16161a; --line:#34343b; --accent:#e8b93c; --muted:#a3a3ad;
+  --font-board:"Helvetica Neue",Helvetica,Arial,sans-serif;
+  --font-ui:"Avenir Next","Segoe UI",system-ui,sans-serif;
+  --u:10px;
+}
+html,body{height:100%;margin:0;background:#000;color:var(--ink);font-family:var(--font-ui);overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#wrap{height:100%;display:flex;align-items:center;justify-content:center;background:#000}
+#stage{width:calc(var(--u)*100);height:calc(var(--u)*56.25);background:var(--housing);display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;
+  box-shadow:inset 0 0 calc(var(--u)*6) rgba(0,0,0,.9)}
+.row{display:flex}
+.tile{position:relative;width:calc(var(--u)*3.62);height:calc(var(--u)*6.1);margin:calc(var(--u)*.375) calc(var(--u)*.24);border-radius:calc(var(--u)*.26);overflow:hidden;
+  font:500 calc(var(--u)*4.05)/calc(var(--u)*6.1) var(--font-board);color:var(--ink);text-align:center;
+  box-shadow:0 calc(var(--u)*.08) calc(var(--u)*.12) rgba(0,0,0,.8)}
+.half{position:absolute;left:0;right:0;height:50%;overflow:hidden}
+.half span{position:absolute;left:0;right:0;height:200%}
+.top{top:0;background:var(--flap-hi)}
+.top span{top:0}
+.bot{bottom:0;background:var(--flap-lo)}
+.bot span{bottom:0}
+.flap{top:0;background:var(--flap-hi);opacity:0;transform-origin:50% 100%;z-index:2}
+.flap span{top:0}
+.tile::after{content:"";position:absolute;left:0;right:0;top:50%;height:calc(var(--u)*.1);margin-top:calc(var(--u)*-.05);background:#050506;z-index:3}
+</style>
+<div id="wrap"><div id="stage" aria-label="Split-flap board"></div></div>
+
+<style>
+#gear{position:fixed;right:16px;bottom:16px;z-index:10;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:10px 14px;font:600 14px var(--font-ui);cursor:pointer;transition:opacity .4s}
+#gear.idle{opacity:0}
+#panel{position:fixed;top:0;right:0;bottom:0;width:380px;max-width:100%;box-sizing:border-box;z-index:20;background:var(--panel);border-left:1px solid var(--line);padding:20px;overflow-y:auto;display:none}
+#panel.open{display:block}
+#panel h1{font-size:18px;margin:0 0 4px}
+#panel p{font-size:13px;line-height:1.5;color:var(--muted);margin:6px 0 12px}
+#panel label{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}
+#panel textarea{width:100%;box-sizing:border-box;height:210px;background:#0d0d10;color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:10px;font:14px/1.45 ui-monospace,Menlo,Consolas,monospace;text-transform:uppercase}
+#panel input[type=number]{width:80px;background:#0d0d10;color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:8px;font:14px var(--font-ui)}
+.check{display:flex!important;align-items:center;gap:8px;font-weight:400!important}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+button.b{background:#26262c;color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:10px 12px;font:600 13px var(--font-ui);cursor:pointer}
+button.b.primary{background:var(--accent);color:#17130a;border-color:var(--accent)}
+button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chips button{border:1px solid var(--line);border-radius:3px;padding:5px 8px;font:12px ui-monospace,Menlo,monospace;cursor:pointer;color:#111}
+#status{font-size:13px;color:var(--accent);min-height:18px;margin-top:10px}
+#shot{position:fixed;top:0;left:0;right:0;bottom:0;z-index:30;background:rgba(0,0,0,.92);display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px;box-sizing:border-box}
+#shot.open{display:flex}
+#shot img{max-width:100%;max-height:75%;border:1px solid var(--line)}
+#shot p{font-size:14px;color:var(--muted);margin:0;text-align:center}
+</style>
+<button id="gear" type="button">Edit board</button>
+<aside id="panel" aria-label="Board settings">
+  <h1>Board settings</h1>
+  <p>Each board holds 6 rows of 22 tiles. Long lines wrap by word and every board is centred. Put a line with only <b>---</b> between boards.</p>
+  <label for="msgs">Boards</label>
+  <textarea id="msgs" spellcheck="false"></textarea>
+  <label>Colour tiles (tap to insert)</label>
+  <div class="chips" id="chips"></div>
+  <label class="check" for="clock"><input type="checkbox" id="clock"> Include a live clock board</label>
+  <label for="secs">Seconds each board stays after it finishes flipping</label>
+  <input type="number" id="secs" min="2" max="3600" value="8">
+  <label class="check" for="lite"><input type="checkbox" id="lite"> Simpler animation (for slow TVs)</label>
+  <div class="btns">
+    <button class="b primary" id="apply" type="button">Apply</button>
+    <button class="b" id="save" type="button">Save 4K image of this board</button>
+    <button class="b" id="full" type="button">Full screen</button>
+    <button class="b" id="close" type="button">Close</button>
+  </div>
+  <div id="status" role="status"></div>
+  <p>The saved image is 3840 × 2160, the Frame's native Art Mode size. Upload it from your phone with the SmartThings app and choose No Mat.</p>
+</aside>
+<div id="shot"><img id="shotimg" alt="4K image of the current board"><p>Press and hold (or right-click) the image to save it.</p><button class="b" id="shotclose" type="button">Close</button></div>
+
+<script>
+(function(){
+  var COLS=22, ROWS=6;
+  var CHARS=" ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890!@#$()-+&=;:'\"%,./?°";
+  var COLOR_CODES=['r','o','y','g','b','v','w'];
+  var COLOR_HEX={r:'#d8392b',o:'#ee7d22',y:'#f4c430',g:'#3f9d4b',b:'#2f6fd0',v:'#7a3fb0',w:'#f3f1ea'};
+  var SEQ=CHARS.split('');
+  var FIRST_COLOR=SEQ.length;
+  COLOR_CODES.forEach(function(c){SEQ.push('{'+c+'}');});
+  var N=SEQ.length;
+  /* ================= EDIT YOUR FRAMES HERE =================
+     One frame per block. Up to 6 rows of 22 characters; long lines wrap, everything is centred.
+     Colour tiles: {r} {o} {y} {g} {b} {v} {w}. Add or remove frames freely. */
+  var FRAMES=[
+    ["FOR BY YOU I CAN RUN","AGAINST A TROOP,","BY MY GOD I CAN LEAP","OVER A WALL.","","PSALMS 18:29"],
+    ["BELOVED, I PRAY THAT","YOU MAY PROSPER IN ALL","THINGS AND BE IN","HEALTH, JUST AS YOUR","SOUL PROSPERS.","III JOHN 1:2"]
+  ];
+  var SECONDS_PER_FRAME=12;   /* how long a finished frame stays before the next one flips in */
+  var SHOW_CLOCK=false;      /* true adds a live day / date / time frame to the rotation */
+  var SIMPLE_ANIMATION=false;/* true drops the falling-flap effect if the TV stutters */
+  var CONFIG_VERSION=3;      /* raise this number whenever you edit the values above */
+  /* ========================================================= */
+  var DEFAULT_TEXT=FRAMES.map(function(f){return f.join("\n");}).join("\n---\n");
+
+  var reduce=false;
+  try{reduce=window.matchMedia('(prefers-reduced-motion:reduce)').matches;}catch(e){}
+
+  /* ---------- build the grid ---------- */
+  var stage=document.getElementById('stage');
+  var tiles=[];
+  function mk(cls){var d=document.createElement('div');d.className=cls;var s=document.createElement('span');d.appendChild(s);return d;}
+  for(var r=0;r<ROWS;r++){
+    var row=document.createElement('div');row.className='row';
+    for(var c=0;c<COLS;c++){
+      var t=document.createElement('div');t.className='tile';
+      var top=mk('half top'),bot=mk('half bot'),flap=mk('half flap');
+      t.appendChild(top);t.appendChild(bot);t.appendChild(flap);
+      row.appendChild(t);
+      tiles.push({top:top,bot:bot,flap:flap,cur:0,target:0,delay:0,steps:0});
+    }
+    stage.appendChild(row);
+  }
+  function paint(half,idx){
+    var span=half.firstChild;
+    if(idx>=FIRST_COLOR){half.style.background=COLOR_HEX[COLOR_CODES[idx-FIRST_COLOR]];span.textContent='';}
+    else{half.style.background='';span.textContent=SEQ[idx]===' '?'':SEQ[idx];}
+  }
+  function fit(){
+    var u=Math.min(window.innerWidth/100,window.innerHeight/56.25);
+    document.documentElement.style.setProperty('--u',u+'px');
+  }
+  fit();window.addEventListener('resize',fit);
+
+  /* ---------- text to cells ---------- */
+  function tokenize(line){
+    var out=[],i=0,s=line.toUpperCase();
+    while(i<s.length){
+      var m=/^\{([ROYGBVW])\}/.exec(s.slice(i,i+3));
+      if(m){out.push(FIRST_COLOR+COLOR_CODES.indexOf(m[1].toLowerCase()));i+=3;continue;}
+      var k=CHARS.indexOf(s.charAt(i));out.push(k<0?0:k);i++;
+    }
+    return out;
+  }
+  function wrap(cells){
+    while(cells.length&&cells[cells.length-1]===0)cells.pop();
+    while(cells.length&&cells[0]===0)cells.shift();
+    if(cells.length<=COLS)return [cells];
+    var words=[],w=[];
+    cells.forEach(function(x){if(x===0){if(w.length){words.push(w);w=[];}}else w.push(x);});
+    if(w.length)words.push(w);
+    var lines=[],cur=[];
+    words.forEach(function(word){
+      while(word.length>COLS){if(cur.length){lines.push(cur);cur=[];}lines.push(word.slice(0,COLS));word=word.slice(COLS);}
+      if(!cur.length)cur=word.slice();
+      else if(cur.length+1+word.length<=COLS)cur=cur.concat([0],word);
+      else{lines.push(cur);cur=word.slice();}
+    });
+    if(cur.length)lines.push(cur);
+    return lines;
+  }
+  function layout(text){
+    var lines=[];
+    text.split('\n').forEach(function(l){wrap(tokenize(l)).forEach(function(x){lines.push(x);});});
+    while(lines.length&&!lines[0].length)lines.shift();
+    while(lines.length&&!lines[lines.length-1].length)lines.pop();
+    lines=lines.slice(0,ROWS);
+    var grid=[],i;for(i=0;i<ROWS*COLS;i++)grid.push(0);
+    var topRow=Math.floor((ROWS-lines.length)/2);
+    lines.forEach(function(l,ri){
+      var left=Math.floor((COLS-l.length)/2);
+      l.forEach(function(x,ci){grid[(topRow+ri)*COLS+left+ci]=x;});
+    });
+    return grid;
+  }
+  function clockText(){
+    var d=new Date();
+    var days=['SUNDAY','MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY'];
+    var months=['JANUARY','FEBRUARY','MARCH','APRIL','MAY','JUNE','JULY','AUGUST','SEPTEMBER','OCTOBER','NOVEMBER','DECEMBER'];
+    var hh=('0'+d.getHours()).slice(-2),mm=('0'+d.getMinutes()).slice(-2);
+    return [days[d.getDay()],d.getDate()+' '+months[d.getMonth()]+' '+d.getFullYear(),'',hh+':'+mm,'','{r}{o}{y}{g}{b}{v}'].join('\n');
+  }
+
+  /* ---------- flapping ---------- */
+  var TICK_MS=68,MIN_TICKS=Math.round(1000/TICK_MS),MAX_TICKS=Math.floor(5000/TICK_MS);
+  function randomFace(not){
+    var k;
+    do{k=Math.random()<0.2?FIRST_COLOR+Math.floor(Math.random()*COLOR_CODES.length):1+Math.floor(Math.random()*(FIRST_COLOR-1));}while(k===not);
+    return k;
+  }
+  function setBoard(grid){
+    for(var i=0;i<tiles.length;i++){
+      var t=tiles[i];
+      if(t.target!==grid[i]){
+        /* each tile: a short left-to-right start delay, then its own random number of flips; delay + flips lands between 1 and 5 seconds */
+        t.target=grid[i];
+        t.delay=Math.floor((i%COLS)*0.3+Math.random()*4);
+        t.steps=Math.max(3,MIN_TICKS-t.delay)+Math.floor(Math.pow(Math.random(),1.25)*(MAX_TICKS-MIN_TICKS));
+      }
+    }
+  }
+  var busy=false,settledAt=Date.now();
+  function tick(){
+    var moving=false;
+    for(var i=0;i<tiles.length;i++){
+      var t=tiles[i];
+      if(t.steps<=0&&t.cur===t.target)continue;
+      moving=true;
+      if(t.delay>0){t.delay--;continue;}
+      var old=t.cur;
+      t.steps--;
+      if(reduce)t.steps=0;
+      t.cur=t.steps<=0?t.target:randomFace(t.cur);
+      if(t.cur===old)continue;
+      if(!reduce&&!cfg.lite&&t.flap.animate){
+        paint(t.flap,old);
+        t.flap.animate([{transform:'perspective(400px) rotateX(0deg)',opacity:1},{transform:'perspective(400px) rotateX(-88deg)',opacity:1}],{duration:62,easing:'ease-in'});
+      }
+      paint(t.top,t.cur);paint(t.bot,t.cur);
+    }
+    if(busy&&!moving)settledAt=Date.now();
+    busy=moving;
+  }
+  setInterval(tick,TICK_MS);
+
+  /* ---------- playlist ---------- */
+  var cfg={text:DEFAULT_TEXT,clock:SHOW_CLOCK,secs:SECONDS_PER_FRAME,lite:SIMPLE_ANIMATION,v:CONFIG_VERSION};
+  try{var saved=JSON.parse(localStorage.getItem('flapboard-tv-cfg'));if(saved&&typeof saved.text==='string'&&saved.v===CONFIG_VERSION)cfg=saved;}catch(e){}
+  var boards=[],pos=0,shownAt=0,currentGrid=null;
+  function rebuild(){
+    boards=[];
+    cfg.text.split(/\n\s*---+\s*\n/).forEach(function(b){if(b.replace(/\s/g,'').length)boards.push(b);});
+    if(cfg.clock||!boards.length)boards.push('@clock');
+    pos=0;show();
+  }
+  function show(){
+    var b=boards[pos];
+    currentGrid=layout(b==='@clock'?clockText():b);
+    setBoard(currentGrid);busy=true;
+  }
+  setInterval(function(){
+    if(boards.length>1&&!busy&&Date.now()-settledAt>=cfg.secs*1000){pos=(pos+1)%boards.length;show();}
+    else if(boards[pos]==='@clock'){currentGrid=layout(clockText());setBoard(currentGrid);}
+  },500);
+
+  /* ---------- 4K image ---------- */
+  function render4k(){
+    var W=3840,H=2160,u=W/100,cv=document.createElement('canvas');cv.width=W;cv.height=H;
+    var x=cv.getContext('2d');
+    x.fillStyle='#0a0a0b';x.fillRect(0,0,W,H);
+    var g=x.createRadialGradient(W/2,H/2,H*.3,W/2,H/2,W*.62);g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,.55)');
+    x.fillStyle=g;x.fillRect(0,0,W,H);
+    var tw=3.62*u,th=6.1*u,cw=4.1*u,ch=6.85*u,rad=.26*u;
+    var x0=(W-COLS*cw)/2+.24*u,y0=(H-ROWS*ch)/2+.375*u;
+    x.font='500 '+(4.05*u)+'px "Helvetica Neue",Helvetica,Arial,sans-serif';x.textAlign='center';x.textBaseline='middle';
+    function rr(px,py,w,h,r){x.beginPath();x.moveTo(px+r,py);x.arcTo(px+w,py,px+w,py+h,r);x.arcTo(px+w,py+h,px,py+h,r);x.arcTo(px,py+h,px,py,r);x.arcTo(px,py,px+w,py,r);x.closePath();}
+    for(var i=0;i<ROWS*COLS;i++){
+      var px=x0+(i%COLS)*cw,py=y0+Math.floor(i/COLS)*ch,v=currentGrid[i];
+      x.save();rr(px,py,tw,th,rad);x.clip();
+      if(v>=FIRST_COLOR){x.fillStyle=COLOR_HEX[COLOR_CODES[v-FIRST_COLOR]];x.fillRect(px,py,tw,th);}
+      else{
+        x.fillStyle='#242427';x.fillRect(px,py,tw,th/2);x.fillStyle='#1b1b1e';x.fillRect(px,py+th/2,tw,th/2);
+        if(v>0){x.fillStyle='#f3f1ea';x.fillText(SEQ[v],px+tw/2,py+th/2+.12*u);}
+      }
+      x.fillStyle='#050506';x.fillRect(px,py+th/2-.05*u,tw,.1*u);
+      x.restore();
+    }
+    return cv;
+  }
+
+  /* ---------- controls ---------- */
+  function $(id){return document.getElementById(id);}
+  var gear=$('gear'),panel=$('panel'),msgs=$('msgs'),status=$('status'),idleTimer;
+  function wake(){gear.className='';document.body.style.cursor='';clearTimeout(idleTimer);idleTimer=setTimeout(function(){gear.className='idle';if(panel.className!=='open')document.body.style.cursor='none';},5000);}
+  ['mousemove','keydown','touchstart','click'].forEach(function(ev){document.addEventListener(ev,wake);});
+  wake();
+  gear.addEventListener('click',function(){msgs.value=cfg.text;$('clock').checked=!!cfg.clock;$('secs').value=cfg.secs;$('lite').checked=!!cfg.lite;status.textContent='';panel.className='open';});
+  $('close').addEventListener('click',function(){panel.className='';});
+  COLOR_CODES.forEach(function(c){
+    var b=document.createElement('button');b.type='button';b.textContent='{'+c+'}';b.style.background=COLOR_HEX[c];
+    b.addEventListener('click',function(){
+      var s=msgs.selectionStart,e=msgs.selectionEnd,tok='{'+c+'}';
+      msgs.value=msgs.value.slice(0,s)+tok+msgs.value.slice(e);msgs.focus();msgs.selectionStart=msgs.selectionEnd=s+tok.length;
+    });
+    $('chips').appendChild(b);
+  });
+  $('apply').addEventListener('click',function(){
+    var s=parseInt($('secs').value,10);
+    cfg={text:msgs.value,clock:$('clock').checked,secs:isNaN(s)?8:Math.max(2,Math.min(3600,s)),lite:$('lite').checked,v:CONFIG_VERSION};
+    try{localStorage.setItem('flapboard-tv-cfg',JSON.stringify(cfg));}catch(e){}
+    rebuild();status.textContent='Applied. '+boards.length+' board'+(boards.length===1?'':'s')+' in rotation.';
+  });
+  $('full').addEventListener('click',function(){
+    var el=document.documentElement,fn=el.requestFullscreen||el.webkitRequestFullscreen;
+    panel.className='';
+    try{var p=fn&&fn.call(el);if(p&&p.catch)p.catch(function(){status.textContent='Full screen was blocked here. Use the browser’s own full-screen option.';panel.className='open';});}
+    catch(e){status.textContent='Full screen is not available in this browser.';panel.className='open';}
+  });
+  function showShot(cv){$('shotimg').src=cv.toDataURL('image/png');$('shot').className='open';}
+  $('shotclose').addEventListener('click',function(){$('shot').className='';});
+  $('save').addEventListener('click',function(){
+    var cv=render4k();
+    status.textContent='';
+    try{
+      var a=document.createElement('a');a.download='split-flap-board-4k.png';a.href=cv.toDataURL('image/png');
+      if(!('download' in a))throw 0;
+      document.body.appendChild(a);a.click();document.body.removeChild(a);status.textContent='Image saved.';
+    }catch(e){showShot(cv);}
+  });
+
+  rebuild();
+})();
+</script>
+</body>
+</html>
