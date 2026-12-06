@@ -37,6 +37,7 @@ html,body{height:100%;margin:0;background:#000;color:var(--ink);font-family:var(
 .flap{top:0;background:var(--flap-hi);opacity:0;transform-origin:50% 100%;z-index:2}
 .flap span{top:0}
 .tile::after{content:"";position:absolute;left:0;right:0;top:50%;height:calc(var(--u)*.1);margin-top:calc(var(--u)*-.05);background:#050506;z-index:3}
+#stage canvas{display:block;width:100%;height:100%}
 </style>
 <div id="wrap"><div id="stage" aria-label="Split-flap board"></div></div>
 
@@ -96,6 +97,7 @@ button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px soli
   var FIRST_COLOR=SEQ.length;
   COLOR_CODES.forEach(function(c){SEQ.push('{'+c+'}');});
   var N=SEQ.length;
+
   /* ================= EDIT YOUR FRAMES HERE =================
      One frame per block. Up to 6 rows of 22 characters; long lines wrap, everything is centred.
      Colour tiles: {r} {o} {y} {g} {b} {v} {w}. Add or remove frames freely. */
@@ -103,39 +105,84 @@ button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px soli
     ["FOR BY YOU I CAN RUN","AGAINST A TROOP,","BY MY GOD I CAN LEAP","OVER A WALL.","","PSALMS 18:29"],
     ["BELOVED, I PRAY THAT","YOU MAY PROSPER IN ALL","THINGS AND BE IN","HEALTH, JUST AS YOUR","SOUL PROSPERS.","III JOHN 1:2"]
   ];
-  var SECONDS_PER_FRAME=12;   /* how long a finished frame stays before the next one flips in */
+  var SECONDS_PER_FRAME=12;  /* how long a finished frame stays before the next one flips in */
   var SHOW_CLOCK=false;      /* true adds a live day / date / time frame to the rotation */
-  var SIMPLE_ANIMATION=false;/* true drops the falling-flap effect if the TV stutters */
-  var CONFIG_VERSION=3;      /* raise this number whenever you edit the values above */
+  var SIMPLE_ANIMATION=false;/* true drops the falling-flap effect (letters still scramble) */
+  var CONFIG_VERSION=4;      /* raise this number whenever you edit the values above */
   /* ========================================================= */
   var DEFAULT_TEXT=FRAMES.map(function(f){return f.join("\n");}).join("\n---\n");
 
+  var MIN_MS=1000, MAX_MS=5000;  /* every tile finishes between 1 and 5 seconds after a change starts */
+  var FLAP_MS=85;                /* how long one flap takes to fall */
+
   var reduce=false;
   try{reduce=window.matchMedia('(prefers-reduced-motion:reduce)').matches;}catch(e){}
+  var cfg={text:DEFAULT_TEXT,clock:SHOW_CLOCK,secs:SECONDS_PER_FRAME,lite:SIMPLE_ANIMATION,v:CONFIG_VERSION};
+  try{var saved=JSON.parse(localStorage.getItem('flapboard-tv-cfg'));if(saved&&typeof saved.text==='string'&&saved.v===CONFIG_VERSION)cfg=saved;}catch(e){}
 
-  /* ---------- build the grid ---------- */
-  var stage=document.getElementById('stage');
-  var tiles=[];
-  function mk(cls){var d=document.createElement('div');d.className=cls;var s=document.createElement('span');d.appendChild(s);return d;}
-  for(var r=0;r<ROWS;r++){
-    var row=document.createElement('div');row.className='row';
-    for(var c=0;c<COLS;c++){
-      var t=document.createElement('div');t.className='tile';
-      var top=mk('half top'),bot=mk('half bot'),flap=mk('half flap');
-      t.appendChild(top);t.appendChild(bot);t.appendChild(flap);
-      row.appendChild(t);
-      tiles.push({top:top,bot:bot,flap:flap,cur:0,target:0,delay:0,steps:0});
+  /* ---------- drawing: every tile face is painted once into an atlas, then copied ---------- */
+  function makeAtlas(u){
+    var tw=Math.round(3.62*u), th=Math.round(6.1*u/2)*2, half=th/2, rad=.26*u;
+    var cv=document.createElement('canvas');cv.width=tw*N;cv.height=th;
+    var x=cv.getContext('2d');
+    x.font='500 '+(4.05*u)+'px "Helvetica Neue",Helvetica,Arial,sans-serif';x.textAlign='center';x.textBaseline='middle';
+    for(var i=0;i<N;i++){
+      var px=i*tw;
+      x.fillStyle='#0a0a0b';x.fillRect(px,0,tw,th);
+      x.save();
+      x.beginPath();x.moveTo(px+rad,0);x.arcTo(px+tw,0,px+tw,th,rad);x.arcTo(px+tw,th,px,th,rad);x.arcTo(px,th,px,0,rad);x.arcTo(px,0,px+tw,0,rad);x.closePath();x.clip();
+      if(i>=FIRST_COLOR){x.fillStyle=COLOR_HEX[COLOR_CODES[i-FIRST_COLOR]];x.fillRect(px,0,tw,th);}
+      else{
+        x.fillStyle='#242427';x.fillRect(px,0,tw,half);x.fillStyle='#1b1b1e';x.fillRect(px,half,tw,half);
+        if(i>0){x.fillStyle='#f3f1ea';x.fillText(SEQ[i],px+tw/2,half+.12*u);}
+      }
+      x.fillStyle='#050506';x.fillRect(px,half-Math.max(1,Math.round(.05*u)),tw,Math.max(2,Math.round(.1*u)));
+      x.restore();
     }
-    stage.appendChild(row);
+    return {cv:cv,tw:tw,th:th,half:half};
   }
-  function paint(half,idx){
-    var span=half.firstChild;
-    if(idx>=FIRST_COLOR){half.style.background=COLOR_HEX[COLOR_CODES[idx-FIRST_COLOR]];span.textContent='';}
-    else{half.style.background='';span.textContent=SEQ[idx]===' '?'':SEQ[idx];}
+  function geometry(W,H,u,a){
+    var cw=4.1*u, ch=6.85*u, x0=(W-COLS*cw)/2+(cw-a.tw)/2, y0=(H-ROWS*ch)/2+(ch-a.th)/2, xs=[], ys=[];
+    for(var i=0;i<ROWS*COLS;i++){xs.push(Math.round(x0+(i%COLS)*cw));ys.push(Math.round(y0+Math.floor(i/COLS)*ch));}
+    return {xs:xs,ys:ys};
+  }
+  function backdrop(x,W,H){
+    x.fillStyle='#0a0a0b';x.fillRect(0,0,W,H);
+    var g=x.createRadialGradient(W/2,H/2,H*.3,W/2,H/2,W*.62);g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,.55)');
+    x.fillStyle=g;x.fillRect(0,0,W,H);
+  }
+
+  var stage=document.getElementById('stage');
+  var cv=document.createElement('canvas');stage.appendChild(cv);
+  var ctx=cv.getContext('2d'), atlas=null, geo=null;
+  var tiles=[];
+  for(var k=0;k<ROWS*COLS;k++)tiles.push({cur:0,prev:0,target:0,active:false,next:0,endAt:0,iv:100,flipStart:-1});
+
+  function drawFull(i){
+    var t=tiles[i];
+    ctx.drawImage(atlas.cv,t.cur*atlas.tw,0,atlas.tw,atlas.th,geo.xs[i],geo.ys[i],atlas.tw,atlas.th);
+  }
+  function drawFlap(i,p){
+    var t=tiles[i],a=atlas,tw=a.tw,half=a.half,px=geo.xs[i],py=geo.ys[i],sn=t.cur*tw,so=t.prev*tw,h;
+    ctx.drawImage(a.cv,sn,0,tw,a.th,px,py,tw,a.th);                 /* new face underneath */
+    ctx.drawImage(a.cv,so,half,tw,half,px,py+half,tw,half);          /* old bottom still in place */
+    if(p<.5){                                                        /* old top flap falling toward the hinge */
+      h=Math.round(half*(1-2*p));
+      if(h>0){ctx.drawImage(a.cv,so,0,tw,half,px,py+half-h,tw,h);ctx.fillStyle='rgba(0,0,0,.25)';ctx.fillRect(px,py+half-h,tw,h);}
+    }else{                                                           /* new bottom flap landing */
+      h=Math.round(half*(2*p-1));
+      if(h>0)ctx.drawImage(a.cv,sn,half,tw,half,px,py+half,tw,h);
+    }
   }
   function fit(){
     var u=Math.min(window.innerWidth/100,window.innerHeight/56.25);
     document.documentElement.style.setProperty('--u',u+'px');
+    var cssW=u*100, dpr=window.devicePixelRatio||1, W=Math.round(Math.min(cssW*dpr,2560)), H=Math.round(W*9/16);
+    if(W<10)return;
+    cv.width=W;cv.height=H;
+    atlas=makeAtlas(W/100);geo=geometry(W,H,W/100,atlas);
+    backdrop(ctx,W,H);
+    for(var i=0;i<tiles.length;i++)drawFull(i);
   }
   fit();window.addEventListener('resize',fit);
 
@@ -188,52 +235,56 @@ button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px soli
     return [days[d.getDay()],d.getDate()+' '+months[d.getMonth()]+' '+d.getFullYear(),'',hh+':'+mm,'','{r}{o}{y}{g}{b}{v}'].join('\n');
   }
 
-  /* ---------- flapping ---------- */
-  var TICK_MS=68,MIN_TICKS=Math.round(1000/TICK_MS),MAX_TICKS=Math.floor(5000/TICK_MS);
+  /* ---------- flapping, driven by the clock so a slow screen drops flips instead of running late ---------- */
+  function clockNow(){return (window.performance&&performance.now)?performance.now():Date.now();}
   function randomFace(not){
     var k;
     do{k=Math.random()<0.2?FIRST_COLOR+Math.floor(Math.random()*COLOR_CODES.length):1+Math.floor(Math.random()*(FIRST_COLOR-1));}while(k===not);
     return k;
   }
-  function setBoard(grid){
-    for(var i=0;i<tiles.length;i++){
-      var t=tiles[i];
-      if(t.target!==grid[i]){
-        /* each tile: a short left-to-right start delay, then its own random number of flips; delay + flips lands between 1 and 5 seconds */
-        t.target=grid[i];
-        t.delay=Math.floor((i%COLS)*0.3+Math.random()*4);
-        t.steps=Math.max(3,MIN_TICKS-t.delay)+Math.floor(Math.pow(Math.random(),1.25)*(MAX_TICKS-MIN_TICKS));
-      }
-    }
-  }
   var busy=false,settledAt=Date.now();
-  function tick(){
-    var moving=false;
+  function setBoard(grid){
+    var now=clockNow();
     for(var i=0;i<tiles.length;i++){
       var t=tiles[i];
-      if(t.steps<=0&&t.cur===t.target)continue;
-      moving=true;
-      if(t.delay>0){t.delay--;continue;}
-      var old=t.cur;
-      t.steps--;
-      if(reduce)t.steps=0;
-      t.cur=t.steps<=0?t.target:randomFace(t.cur);
-      if(t.cur===old)continue;
-      if(!reduce&&!cfg.lite&&t.flap.animate){
-        paint(t.flap,old);
-        t.flap.animate([{transform:'perspective(400px) rotateX(0deg)',opacity:1},{transform:'perspective(400px) rotateX(-88deg)',opacity:1}],{duration:62,easing:'ease-in'});
+      if(t.target===grid[i])continue;
+      t.target=grid[i];
+      if(reduce){t.cur=t.target;t.active=false;t.flipStart=-1;drawFull(i);continue;}
+      var delay=(i%COLS)*18+Math.random()*250;                       /* slight left-to-right start */
+      var total=MIN_MS+Math.pow(Math.random(),1.25)*(MAX_MS-MIN_MS);  /* this tile's own finish time */
+      t.active=true;t.next=now+delay;t.endAt=now+Math.max(total,delay+400);
+      t.iv=75+Math.random()*75;                                       /* this tile's own flip rhythm */
+    }
+    busy=true;
+  }
+  function frame(){
+    var now=clockNow(),moving=false;
+    for(var i=0;i<tiles.length;i++){
+      var t=tiles[i];
+      if(t.active){
+        moving=true;
+        if(now>=t.next){
+          var old=t.cur,nx=now>=t.endAt?t.target:randomFace(t.cur);
+          if(now>=t.endAt)t.active=false;
+          t.next=now+t.iv;
+          if(nx!==old){t.prev=old;t.cur=nx;t.flipStart=now;}
+        }
       }
-      paint(t.top,t.cur);paint(t.bot,t.cur);
+      if(t.flipStart>=0){
+        var p=(now-t.flipStart)/FLAP_MS;
+        if(p>=1||cfg.lite){drawFull(i);t.flipStart=-1;}
+        else{drawFlap(i,p);moving=true;}
+      }
     }
     if(busy&&!moving)settledAt=Date.now();
     busy=moving;
+    raf(frame);
   }
-  setInterval(tick,TICK_MS);
+  var raf=window.requestAnimationFrame?function(f){window.requestAnimationFrame(f);}:function(f){setTimeout(f,33);};
+  raf(frame);
 
   /* ---------- playlist ---------- */
-  var cfg={text:DEFAULT_TEXT,clock:SHOW_CLOCK,secs:SECONDS_PER_FRAME,lite:SIMPLE_ANIMATION,v:CONFIG_VERSION};
-  try{var saved=JSON.parse(localStorage.getItem('flapboard-tv-cfg'));if(saved&&typeof saved.text==='string'&&saved.v===CONFIG_VERSION)cfg=saved;}catch(e){}
-  var boards=[],pos=0,shownAt=0,currentGrid=null;
+  var boards=[],pos=0,currentGrid=null;
   function rebuild(){
     boards=[];
     cfg.text.split(/\n\s*---+\s*\n/).forEach(function(b){if(b.replace(/\s/g,'').length)boards.push(b);});
@@ -243,36 +294,20 @@ button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px soli
   function show(){
     var b=boards[pos];
     currentGrid=layout(b==='@clock'?clockText():b);
-    setBoard(currentGrid);busy=true;
+    setBoard(currentGrid);
   }
   setInterval(function(){
     if(boards.length>1&&!busy&&Date.now()-settledAt>=cfg.secs*1000){pos=(pos+1)%boards.length;show();}
-    else if(boards[pos]==='@clock'){currentGrid=layout(clockText());setBoard(currentGrid);}
+    else if(boards[pos]==='@clock'&&!busy){currentGrid=layout(clockText());setBoard(currentGrid);}
   },500);
 
   /* ---------- 4K image ---------- */
   function render4k(){
-    var W=3840,H=2160,u=W/100,cv=document.createElement('canvas');cv.width=W;cv.height=H;
-    var x=cv.getContext('2d');
-    x.fillStyle='#0a0a0b';x.fillRect(0,0,W,H);
-    var g=x.createRadialGradient(W/2,H/2,H*.3,W/2,H/2,W*.62);g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,.55)');
-    x.fillStyle=g;x.fillRect(0,0,W,H);
-    var tw=3.62*u,th=6.1*u,cw=4.1*u,ch=6.85*u,rad=.26*u;
-    var x0=(W-COLS*cw)/2+.24*u,y0=(H-ROWS*ch)/2+.375*u;
-    x.font='500 '+(4.05*u)+'px "Helvetica Neue",Helvetica,Arial,sans-serif';x.textAlign='center';x.textBaseline='middle';
-    function rr(px,py,w,h,r){x.beginPath();x.moveTo(px+r,py);x.arcTo(px+w,py,px+w,py+h,r);x.arcTo(px+w,py+h,px,py+h,r);x.arcTo(px,py+h,px,py,r);x.arcTo(px,py,px+w,py,r);x.closePath();}
-    for(var i=0;i<ROWS*COLS;i++){
-      var px=x0+(i%COLS)*cw,py=y0+Math.floor(i/COLS)*ch,v=currentGrid[i];
-      x.save();rr(px,py,tw,th,rad);x.clip();
-      if(v>=FIRST_COLOR){x.fillStyle=COLOR_HEX[COLOR_CODES[v-FIRST_COLOR]];x.fillRect(px,py,tw,th);}
-      else{
-        x.fillStyle='#242427';x.fillRect(px,py,tw,th/2);x.fillStyle='#1b1b1e';x.fillRect(px,py+th/2,tw,th/2);
-        if(v>0){x.fillStyle='#f3f1ea';x.fillText(SEQ[v],px+tw/2,py+th/2+.12*u);}
-      }
-      x.fillStyle='#050506';x.fillRect(px,py+th/2-.05*u,tw,.1*u);
-      x.restore();
-    }
-    return cv;
+    var W=3840,H=2160,out=document.createElement('canvas');out.width=W;out.height=H;
+    var x=out.getContext('2d'),a=makeAtlas(W/100),g=geometry(W,H,W/100,a);
+    backdrop(x,W,H);
+    for(var i=0;i<ROWS*COLS;i++)x.drawImage(a.cv,currentGrid[i]*a.tw,0,a.tw,a.th,g.xs[i],g.ys[i],a.tw,a.th);
+    return out;
   }
 
   /* ---------- controls ---------- */
@@ -303,16 +338,16 @@ button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px soli
     try{var p=fn&&fn.call(el);if(p&&p.catch)p.catch(function(){status.textContent='Full screen was blocked here. Use the browser’s own full-screen option.';panel.className='open';});}
     catch(e){status.textContent='Full screen is not available in this browser.';panel.className='open';}
   });
-  function showShot(cv){$('shotimg').src=cv.toDataURL('image/png');$('shot').className='open';}
+  function showShot(c){$('shotimg').src=c.toDataURL('image/png');$('shot').className='open';}
   $('shotclose').addEventListener('click',function(){$('shot').className='';});
   $('save').addEventListener('click',function(){
-    var cv=render4k();
+    var c=render4k();
     status.textContent='';
     try{
-      var a=document.createElement('a');a.download='split-flap-board-4k.png';a.href=cv.toDataURL('image/png');
+      var a=document.createElement('a');a.download='split-flap-board-4k.png';a.href=c.toDataURL('image/png');
       if(!('download' in a))throw 0;
       document.body.appendChild(a);a.click();document.body.removeChild(a);status.textContent='Image saved.';
-    }catch(e){showShot(cv);}
+    }catch(e){showShot(c);}
   });
 
   rebuild();
